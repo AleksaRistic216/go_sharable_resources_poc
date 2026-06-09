@@ -1,94 +1,125 @@
 # Shareable Resources POC (Go)
 
 A small, runnable proof-of-concept for sharing resources via opaque tokens,
-backed by an in-memory database. Go port of the original C# sketch.
+backed by PostgreSQL. Go port of the original C# sketch.
 
 ## Concept
 
 Three unrelated entity kinds — `TradingAccount`, `Portfolio`, `Strategy` —
 can each be shared. A share is a `SharedResource` record holding:
 
-- `ID` — a random 128-bit guid (the unguessable secret of the token)
-- `Resource` — `sha256("<type>:<id>")`, a fixed-length, type-agnostic key
-- `ResourceType` + `ResourceID` — stored so the entity can be resolved
-  without brute-forcing the hash
+- `ID` — a random 128-bit guid; this **is** the share token (the unguessable secret)
+- `ResourceType` + `ResourceID` — which entity the share points at
 - `ExpiresAtUtc`, `Type` (`public` / `only_registered` / `invite_only`)
 
-The token handed out in a link is `"<guid-hex>.<resource-hash>"`.
+The token handed out in a link is just the guid hex. The same entity can have
+many independent shares (different guid, expiry and rules), and `id=25` does
+**not** collide across types because each share stores its `resource_type`
+alongside the id.
 
-The same entity can have many independent shares (different guid, expiry and
-rules), and `id=25` does **not** collide across types because
-`sha256("account:25")`, `sha256("portfolio:25")` and `sha256("strategy:25")`
-all differ.
+## Prerequisites
 
-> Security note: the hash only obscures the value in storage — `"account:25"`
-> has tiny entropy and is brute-forceable. The real security is the random
-> guid, not the hash.
+- Go 1.25+
+- Docker (running daemon) — the `scripts/*.sh` talk to the Docker daemon, so run
+  them **as a user that has Docker access** (in the `docker` group, or otherwise
+  able to run `docker` without error). If your normal user has Docker, just run
+  them directly.
 
 ## Run
 
+Run these in order, from the repo root, **in the same shell**.
+
+### 1. Start PostgreSQL (run as the user that has Docker)
+
 ```bash
+./scripts/db-up.sh
+```
+
+Starts a `postgres:17` container and prints the `DATABASE_URL` to use. Idempotent
+— re-running just starts the existing container.
+
+### 2. Apply the database migrations
+
+```bash
+./scripts/migrate.sh
+```
+
+Creates the tables by running `psql` **inside** the container (no host psql
+client needed). Applies every `migrations/*.sql` in order; safe to re-run.
+
+### 3. Start the app (backend + web UI)
+
+```bash
+export DATABASE_URL='postgres://postgres:postgres@localhost:5432/sharingpoc?sslmode=disable'
 go run .
 ```
 
-On start it seeds the demo entities, prints four example tokens, then serves an
-HTTP API on `:8080` with a small web UI at `/`.
+This POC is **Postgres only** — there is no in-memory mode. If `DATABASE_URL`
+is unset it falls back to the local default above; if it cannot connect it exits
+with an error telling you to run steps 1–2. On a successful start it logs:
 
-## Storage
-
-The store is chosen at startup by the `DATABASE_URL` env var:
-
-- **unset** → in-memory store (data lost on exit)
-- **set** → Postgres store (data persists)
-
-### Using Postgres (Docker)
-
-```bash
-./scripts/db-up.sh      # start a postgres:17 container, prints the DATABASE_URL
-./scripts/migrate.sh    # apply migrations/*.sql (runs psql inside the container)
-
-export DATABASE_URL='postgres://postgres:postgres@localhost:5432/sharingpoc?sslmode=disable'
-go run .                # logs "store: postgres"
+```
+store: postgres (postgres://postgres:postgres@localhost:5432/sharingpoc?sslmode=disable)
+listening on http://localhost:8080
 ```
 
-Tear down with `./scripts/db-down.sh` (add `--purge` to also drop the data
-volume). Schema lives in `migrations/`; add new files as `0002_*.sql`, `0003_*.sql`
-— `migrate.sh` applies them in order and every statement is `IF NOT EXISTS`,
-so re-running is safe.
+The first log line is the ground truth for which database it is using.
+
+### 4. Verify
+
+Open the web UI at **http://localhost:8080/**, or check from the command line:
+
+```bash
+# create a 1-hour public share of portfolio #25 -> returns a token
+curl -s -X POST localhost:8080/shares \
+  -d '{"resourceType":"portfolio","resourceId":25,"durationSeconds":3600,"type":"public"}'
+
+# resolve a token (use one printed at startup or returned above) -> 200 + entity
+curl -s localhost:8080/s/<token>
+
+# list all shares for account #25
+curl -s localhost:8080/resources/account/25/shares
+
+# confirm the row really landed in Postgres
+docker exec -i sharingpoc-pg psql -U postgres -d sharingpoc \
+  -c "SELECT id, resource_type, resource_id, type FROM shared_resources;"
+```
+
+## Tear down / reset
+
+```bash
+./scripts/db-down.sh            # stop + remove the container (KEEPS the data volume)
+./scripts/db-down.sh --purge    # also delete the data volume (wipes all data)
+```
+
+> The database files live in a named Docker volume (`sharingpoc-pgdata`), not in
+> the container. Deleting the container alone does **not** wipe data — the next
+> `db-up.sh` re-mounts the same volume. Use `--purge` for a truly clean slate.
+
+Schema lives in `migrations/`; add new files as `0002_*.sql`, `0003_*.sql` and
+`migrate.sh` applies them in order.
 
 ## API
 
 | Method & path                         | Purpose                          |
 |---------------------------------------|----------------------------------|
+| `GET  /`                              | web UI                           |
+| `GET  /entities`                      | list shareable entities          |
 | `POST /shares`                        | create a share, returns a token  |
 | `GET  /s/{token}`                     | resolve a token to its resource  |
 | `GET  /resources/{type}/{id}/shares`  | list all shares for a resource   |
 
-```bash
-# create a 1-hour public share of portfolio #25
-curl -s -X POST localhost:8080/shares \
-  -d '{"resourceType":"portfolio","resourceId":25,"durationSeconds":3600,"type":"public"}'
-
-# open a token (use one printed at startup or returned above)
-curl -s localhost:8080/s/<token>
-
-# all shares pointing at account #25
-curl -s localhost:8080/resources/account/25/shares
-```
-
-Resolve returns `410 Gone` for expired shares, `404` for unknown ones, and
-`403` if a valid guid is paired with a mismatched resource hash.
+Resolve returns `410 Gone` for expired shares and `404` for unknown ones.
 
 ## Layout
 
 ```
-main.go              demo seed + HTTP handlers + store selection
+main.go              demo seed + HTTP handlers + Postgres wiring
 web/index.html       embedded single-page UI
 sharing/types.go     entities, ShareType, SharedResource
 sharing/guid.go      128-bit guid with hex JSON marshaling
-sharing/service.go   BuildResourceKey, CreateShare, ParseToken
+sharing/service.go   CreateShare, ParseToken
 sharing/store.go     Store interface + shared errors/helpers
-sharing/memstore.go  in-memory Store implementation
 sharing/postgres.go  Postgres Store implementation (pgx)
 migrations/          SQL schema (0001_init.sql)
 scripts/             db-up.sh, db-down.sh, migrate.sh
