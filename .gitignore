@@ -1,0 +1,34 @@
+# Binaries / build output
+/sharingpoc
+*.exe
+*.test
+*.out
+
+# Go
+/vendor/
+go.work
+go.work.sum
+
+# Test / coverage
+coverage.out
+coverage.html
+*.coverprofile
+
+# Environment / secrets
+.env
+.env.*
+!.env.example
+
+# Playwright MCP artifacts (screenshots, snapshots, traces)
+.playwright-mcp/
+ui-poc.png
+
+# Editor / IDE
+.idea/
+.vscode/
+*.swp
+*~
+
+# OS
+.DS_Store
+Thumbs.db

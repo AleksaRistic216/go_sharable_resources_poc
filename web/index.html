@@ -1,0 +1,233 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Shareable Resources POC</title>
+<style>
+  :root {
+    --bg: #0f1320; --panel: #181d2e; --panel2: #1f2538; --line: #2b3350;
+    --text: #e7ecf5; --muted: #8a93ad; --accent: #6ea8fe; --good: #4ade80;
+    --bad: #f87171; --warn: #fbbf24;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 14px/1.5 system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+  }
+  header {
+    padding: 20px 24px; border-bottom: 1px solid var(--line);
+    display: flex; align-items: baseline; gap: 12px;
+  }
+  header h1 { font-size: 18px; margin: 0; }
+  header span { color: var(--muted); font-size: 13px; }
+  main {
+    max-width: 1100px; margin: 0 auto; padding: 24px;
+    display: grid; grid-template-columns: 1fr 1fr; gap: 20px;
+  }
+  .col { display: flex; flex-direction: column; gap: 20px; }
+  .card {
+    background: var(--panel); border: 1px solid var(--line);
+    border-radius: 10px; padding: 18px;
+  }
+  .card h2 { font-size: 14px; margin: 0 0 14px; text-transform: uppercase;
+    letter-spacing: .06em; color: var(--muted); }
+  label { display: block; font-size: 12px; color: var(--muted); margin: 10px 0 4px; }
+  select, input {
+    width: 100%; padding: 9px 10px; background: var(--panel2);
+    border: 1px solid var(--line); border-radius: 7px; color: var(--text);
+    font: inherit;
+  }
+  input::placeholder { color: #5a6280; }
+  button {
+    margin-top: 14px; padding: 9px 16px; border: 0; border-radius: 7px;
+    background: var(--accent); color: #0b1020; font-weight: 600; cursor: pointer;
+  }
+  button:hover { filter: brightness(1.08); }
+  button.ghost { background: var(--panel2); color: var(--text); border: 1px solid var(--line); }
+  .row { display: flex; gap: 10px; }
+  .row > * { flex: 1; }
+  .badge {
+    display: inline-block; padding: 2px 8px; border-radius: 999px;
+    font-size: 11px; font-weight: 600; border: 1px solid var(--line);
+  }
+  .badge.public { color: var(--good); border-color: #2c5; }
+  .badge.only_registered { color: var(--warn); border-color: #a83; }
+  .badge.invite_only { color: var(--accent); border-color: #46a; }
+  .share {
+    background: var(--panel2); border: 1px solid var(--line); border-radius: 8px;
+    padding: 12px; margin-top: 10px;
+  }
+  .share .meta { display: flex; justify-content: space-between; align-items: center; }
+  .token {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px;
+    color: var(--muted); word-break: break-all; margin-top: 8px;
+  }
+  .token b { color: var(--accent); }
+  .actions { margin-top: 8px; display: flex; gap: 8px; }
+  .actions a, .actions button {
+    font-size: 12px; margin: 0; padding: 5px 10px; cursor: pointer;
+    background: transparent; border: 1px solid var(--line); border-radius: 6px;
+    color: var(--text); text-decoration: none;
+  }
+  pre {
+    background: #0b0f1a; border: 1px solid var(--line); border-radius: 8px;
+    padding: 12px; overflow: auto; font-size: 12px; margin: 10px 0 0;
+  }
+  .status { font-size: 12px; margin-top: 8px; }
+  .ok { color: var(--good); } .err { color: var(--bad); }
+  .muted { color: var(--muted); }
+  .expired { opacity: .55; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Shareable Resources</h1>
+  <span>in-memory POC &middot; Go + vanilla JS</span>
+</header>
+
+<main>
+  <div class="col">
+    <div class="card">
+      <h2>Create a share</h2>
+      <label>Resource</label>
+      <select id="entity"></select>
+      <div class="row">
+        <div>
+          <label>Visibility</label>
+          <select id="type">
+            <option value="public">public</option>
+            <option value="only_registered">only_registered</option>
+            <option value="invite_only">invite_only</option>
+          </select>
+        </div>
+        <div>
+          <label>Expires in (seconds)</label>
+          <input id="duration" type="number" value="3600" min="1" />
+        </div>
+      </div>
+      <button onclick="createShare()">Create share link</button>
+      <div id="createStatus" class="status"></div>
+      <div id="created"></div>
+    </div>
+
+    <div class="card">
+      <h2>Open a token</h2>
+      <label>Paste a share token</label>
+      <input id="token" placeholder="&lt;guid&gt;" />
+      <button onclick="resolveToken()">Resolve</button>
+      <div id="resolveStatus" class="status"></div>
+      <pre id="resolveOut" style="display:none"></pre>
+    </div>
+  </div>
+
+  <div class="col">
+    <div class="card">
+      <h2>Shares for a resource</h2>
+      <div class="row">
+        <select id="lookupEntity"></select>
+        <button class="ghost" style="margin-top:0" onclick="loadShares()">List</button>
+      </div>
+      <div id="shares"><p class="muted">Pick a resource and click List.</p></div>
+    </div>
+  </div>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const key = (e) => `${e.resourceType}:${e.id}`;
+
+async function api(method, path, body) {
+  const res = await fetch(path, {
+    method,
+    headers: body ? { "Content-Type": "application/json" } : undefined,
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const json = await res.json().catch(() => ({}));
+  return { ok: res.ok, status: res.status, json };
+}
+
+let ENTITIES = [];
+
+async function loadEntities() {
+  const { json } = await api("GET", "/entities");
+  ENTITIES = json;
+  for (const sel of [$("entity"), $("lookupEntity")]) {
+    sel.innerHTML = "";
+    for (const e of ENTITIES) {
+      const opt = document.createElement("option");
+      opt.value = key(e);
+      opt.textContent = `${e.resourceType} #${e.id} — ${e.name}`;
+      sel.appendChild(opt);
+    }
+  }
+}
+
+function selectedEntity(sel) {
+  const [resourceType, id] = sel.value.split(":");
+  return { resourceType, id: Number(id) };
+}
+
+async function createShare() {
+  const { resourceType, id } = selectedEntity($("entity"));
+  const body = {
+    resourceType,
+    resourceId: id,
+    type: $("type").value,
+    durationSeconds: Number($("duration").value),
+  };
+  const { ok, status, json } = await api("POST", "/shares", body);
+  const s = $("createStatus");
+  if (!ok) { s.className = "status err"; s.textContent = `Error ${status}: ${json.error || "failed"}`; return; }
+  s.className = "status ok"; s.textContent = `Created (201). Share type: ${json.share.type}`;
+  $("created").innerHTML = shareCard(json.share, json.token);
+}
+
+function shareCard(share, token) {
+  return `
+    <div class="share">
+      <div class="meta">
+        <span>${share.resourceType} #${share.resourceId}</span>
+        <span class="badge ${share.type}">${share.type}</span>
+      </div>
+      <div class="token"><b>${token}</b></div>
+      <div class="muted" style="margin-top:6px">expires ${new Date(share.expiresAtUtc).toLocaleString()}</div>
+      <div class="actions">
+        <button onclick="useToken('${token}')">Open here</button>
+        <a href="/s/${token}" target="_blank">Raw JSON ↗</a>
+        <button onclick="copyText('${token}')">Copy token</button>
+      </div>
+    </div>`;
+}
+
+async function loadShares() {
+  const { resourceType, id } = selectedEntity($("lookupEntity"));
+  const { json } = await api("GET", `/resources/${resourceType}/${id}/shares`);
+  const wrap = $("shares");
+  if (!json.count) { wrap.innerHTML = `<p class="muted">No shares yet for ${resourceType} #${id}.</p>`; return; }
+  const now = Date.now();
+  wrap.innerHTML = `<p class="muted">${json.count} share(s)</p>` + json.shares.map((s) => {
+    const expired = new Date(s.expiresAtUtc).getTime() < now;
+    return shareCard(s, s.id).replace('class="share"', `class="share${expired ? " expired" : ""}"`);
+  }).join("");
+}
+
+function useToken(token) { $("token").value = token; resolveToken(); window.scrollTo({ top: 0 }); }
+
+async function resolveToken() {
+  const token = $("token").value.trim();
+  const { ok, status, json } = await api("GET", `/s/${token}`);
+  const s = $("resolveStatus"), out = $("resolveOut");
+  out.style.display = "block";
+  out.textContent = JSON.stringify(json, null, 2);
+  const labels = { 200: "valid", 404: "not found", 403: "tampered (hash mismatch)", 410: "expired", 400: "malformed" };
+  s.className = "status " + (ok ? "ok" : "err");
+  s.textContent = `HTTP ${status} — ${labels[status] || (ok ? "ok" : "error")}`;
+}
+
+function copyText(t) { navigator.clipboard?.writeText(t); }
+
+loadEntities();
+</script>
+</body>
+</html>
