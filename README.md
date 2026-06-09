@@ -50,13 +50,13 @@ client needed). Applies every `migrations/*.sql` in order; safe to re-run.
 ### 3. Start the app (backend + web UI)
 
 ```bash
-export DATABASE_URL='postgres://postgres:postgres@localhost:5432/sharingpoc?sslmode=disable'
 go run .
 ```
 
-This POC is **Postgres only** — there is no in-memory mode. If `DATABASE_URL`
-is unset it falls back to the local default above; if it cannot connect it exits
-with an error telling you to run steps 1–2. On a successful start it logs:
+This POC is **Postgres only** — there is no in-memory mode. It defaults to the
+local database from step 1, so no env var is needed; set `DATABASE_URL` only to
+point at a different database. If it cannot connect it exits with an error
+telling you to run steps 1–2. On a successful start it logs:
 
 ```
 store: postgres (postgres://postgres:postgres@localhost:5432/sharingpoc?sslmode=disable)
